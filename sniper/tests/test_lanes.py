@@ -295,6 +295,9 @@ def test_407_ends_refresh_series_without_retries(monkeypatch):
 def test_failing_proxy_does_not_hold_shared_browser(monkeypatch):
     """Seria nieudanych prób jednego proxy zajmuje przeglądarkę tylko na czas próby - inne proxy odświeża się
     w przerwie między próbami (log 01.11: laptopy stały 11 min, bo proxy 2 trzymało blokadę przez 6 prób)."""
+    # Mechanika ponowień - bez bezpiecznika wizyt (test_refresh_guard.py).
+    monkeypatch.setattr("sniper.session.VISIT_GAP_S", 0.0)
+    monkeypatch.setattr("sniper.session.MAX_VISITS", 1000)
     order = []
 
     async def fake_fetch(proxy_url, wait_ms, meter=None, light=True):

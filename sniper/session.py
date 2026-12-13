@@ -8,7 +8,6 @@ import contextlib
 import html
 import json
 import logging
-import os
 import re
 import time
 from collections import deque
@@ -25,6 +24,12 @@ log = logging.getLogger("sniper.session")
 
 TOKEN_HEADERS = ("x-csrf-token", "x-anon-id")
 AUTH_ERRORS = (401, 403)
+
+
+# Bezpiecznik wizyt przeglądarki (odświeżanie sesji) - na sztywno, bez ustawień w .env (decyzja użytkownika 13.12).
+MAX_VISITS = 3          # wizyt w puli
+VISIT_GAP_S = 300.0     # co najmniej 5 min między wizytami
+PAUSE_S = 3600.0        # po 3 wizytach godzina przerwy
 
 
 class SessionExpired(Exception):
@@ -194,7 +199,7 @@ class VintedSession:
 
     def __init__(self, proxy_url=None, timeout=10.0, browser_wait_ms=15000,
                  refresh_attempts=6, refresh_retry_delay=5.0, refresh_timeout=90.0,
-                 browser_light=True, state_file=None, refresh_max_per_hour=None, refresh_min_gap_s=None):
+                 browser_light=True, state_file=None):
         self._proxy_url = proxy_url or None
         self._browser_light = browser_light
         self._state_file = Path(state_file) if state_file else None
@@ -202,13 +207,6 @@ class VintedSession:
         self._refresh_attempts = max(1, int(refresh_attempts))
         self._refresh_retry_delay = max(0.0, float(refresh_retry_delay))
         self._refresh_timeout = float(refresh_timeout)
-        # Bezpiecznik transferu (2026-12-13: ~18 GB Evomi w 2 doby - 403 przy każdej ofercie → wizyta przeglądarki
-        # ~3-9 MB, do 6 prób na serię, bez limitu). Najwyżej N wizyt przeglądarki na godzinę (wszystkie próby), a gdy
-        # sesję odświeżono niedawno i znów jest 401/403 - bez kolejnej wizyty (świeża sesja nie pomogła).
-        self._max_visits_h = int(refresh_max_per_hour if refresh_max_per_hour is not None
-                                 else os.getenv("SNIPER_REFRESH_MAX_PER_HOUR", "") or 6)
-        self._min_gap_s = float(refresh_min_gap_s if refresh_min_gap_s is not None
-                                else os.getenv("SNIPER_REFRESH_MIN_GAP", "") or 300)
         self._visits = deque()
         self._last_refresh = None
         self.clock = time.monotonic
@@ -251,15 +249,22 @@ class VintedSession:
                 self._ready.set()
 
     def _visit_budget(self):
-        """Wizyta przeglądarki tylko w ramach limitu na godzinę; inaczej SessionExpired (bez transferu)."""
+        """Bezpiecznik transferu NA SZTYWNO (2026-12-13, decyzja użytkownika po ~18 GB Evomi w 2 doby: 403 przy każdej
+        ofercie → wizyta przeglądarki ~3-9 MB, do 6 prób na serię, bez limitu): najwyżej MAX_VISITS wizyt (każda próba
+        się liczy), co najmniej VISIT_GAP_S między nimi, po wyczerpaniu - PAUSE_S przerwy. Inaczej SessionExpired
+        (bez transferu)."""
         now = self.clock()
-        while self._visits and now - self._visits[0] > 3600:
-            self._visits.popleft()
-        if self._max_visits_h > 0 and len(self._visits) >= self._max_visits_h:
-            wait = 3600 - (now - self._visits[0])
-            raise SessionExpired(f"limit {self._max_visits_h} wizyt przeglądarki/h (SNIPER_REFRESH_MAX_PER_HOUR) - "
-                                 f"następna za {wait / 60:.0f} min; ochrona transferu proxy")
+        if self._visits and now - self._visits[-1] < VISIT_GAP_S:
+            raise SessionExpired(f"poprzednia wizyta przeglądarki {now - self._visits[-1]:.0f} s temu - następna "
+                                 f"najwcześniej po {VISIT_GAP_S / 60:.0f} min (ochrona transferu proxy)")
+        if len(self._visits) >= MAX_VISITS:
+            if now - self._visits[-1] < PAUSE_S:
+                raise SessionExpired(f"{MAX_VISITS} wizyty przeglądarki wykorzystane - przerwa do "
+                                     f"{(PAUSE_S - (now - self._visits[-1])) / 60:.0f} min (ochrona transferu proxy)")
+            self._visits.clear()                               # po godzinnej przerwie nowa pula
         self._visits.append(now)
+        log.info("[AUTH] %sWizyta przeglądarki %d/%d.", self._tag() if hasattr(self, "_tag") else "",
+                 len(self._visits), MAX_VISITS)
 
     def _apply(self, cookies, tokens):
         self.client.cookies.clear()
@@ -347,11 +352,11 @@ class VintedSession:
             if response.status_code in AUTH_ERRORS:
                 if attempt == 0 and generation != self._generation:
                     continue                                  # ktoś odświeżył w międzyczasie - ponów bez wizyty
-                fresh = self._last_refresh is not None and self.clock() - self._last_refresh < self._min_gap_s
+                fresh = self._last_refresh is not None and self.clock() - self._last_refresh < VISIT_GAP_S
                 if attempt == 0 and fresh:
                     raise SessionExpired(f"{response.status_code} mimo sesji odświeżonej "
                                          f"{self.clock() - self._last_refresh:.0f} s temu - bez kolejnej wizyty "
-                                         f"przeglądarki (SNIPER_REFRESH_MIN_GAP): {url}")
+                                         f"przeglądarki (ochrona transferu proxy): {url}")
                 if attempt == 0:
                     log.warning("[AUTH] %s%s dla %s - wstrzymuję HTTP i odświeżam sesję.", self._tag(), response.status_code,
                                 url)

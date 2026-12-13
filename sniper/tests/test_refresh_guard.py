@@ -1,4 +1,5 @@
-"""Bezpiecznik wizyt przeglądarki (2026-12-13): 403 przy każdym zapytaniu nie może odpalać przeglądarki bez końca."""
+"""Bezpiecznik wizyt przeglądarki (2026-12-13, na sztywno): najwyżej 3 wizyty, co 5 min, potem godzina przerwy;
+świeża sesja z 403 nie odpala kolejnej wizyty."""
 import asyncio
 
 import httpx
@@ -7,7 +8,7 @@ import pytest
 import sniper.session as sess
 
 
-def make(monkeypatch, status=403, **kw):
+def make(monkeypatch, status=403):
     visits = []
 
     async def fake_tokens(proxy_url=None, wait_ms=0, **_):
@@ -15,55 +16,49 @@ def make(monkeypatch, status=403, **kw):
         return [], {"x-csrf-token": f"t{len(visits)}"}
 
     monkeypatch.setattr(sess, "fetch_fresh_tokens", fake_tokens)
-    session = sess.VintedSession(refresh_attempts=1, refresh_retry_delay=0, refresh_timeout=5, **kw)
+    session = sess.VintedSession(refresh_attempts=6, refresh_retry_delay=0, refresh_timeout=5)
     session.client = httpx.AsyncClient(transport=httpx.MockTransport(lambda r: httpx.Response(status)))
     now = {"t": 1000.0}
     session.clock = lambda: now["t"]
     return session, visits, now
 
 
-def test_fresh_session_403_does_not_refresh_again(monkeypatch):
-    session, visits, now = make(monkeypatch, refresh_max_per_hour=100, refresh_min_gap_s=300)
+def test_constants_hardcoded():
+    assert (sess.MAX_VISITS, sess.VISIT_GAP_S, sess.PAUSE_S) == (3, 300.0, 3600.0)
+
+
+def test_403_storm_costs_at_most_three_visits_then_hour(monkeypatch):
+    session, visits, now = make(monkeypatch)
+    url = "https://www.vinted.pl/api/v2/items/1/services"
 
     async def scenario():
-        with pytest.raises(sess.SessionExpired, match="po odświeżeniu"):
-            await session.get_json("https://www.vinted.pl/api/v2/items/1/services")
-        assert len(visits) == 1                                # pierwsza 403 → jedna wizyta
-        for _ in range(50):                                    # kolejne oferty z 403 - bez wizyt
-            with pytest.raises(sess.SessionExpired, match="SNIPER_REFRESH_MIN_GAP"):
-                await session.get_json("https://www.vinted.pl/api/v2/items/2/services")
-        assert len(visits) == 1
-        now["t"] += 301                                        # po przerwie - znów wolno spróbować
-        with pytest.raises(sess.SessionExpired):
-            await session.get_json("https://www.vinted.pl/api/v2/items/3/services")
-        assert len(visits) == 2
-
-    asyncio.run(scenario())
-
-
-def test_hourly_visit_limit(monkeypatch):
-    session, visits, now = make(monkeypatch, refresh_max_per_hour=3, refresh_min_gap_s=0)
-
-    async def scenario():
-        for _ in range(10):
+        for _ in range(3):
             with pytest.raises(sess.SessionExpired):
-                await session.get_json("https://www.vinted.pl/api/v2/items/1/services")
+                await session.get_json(url)                    # 1 wizyta (seria 6 prób ucięta przez 5 min odstępu)
+            for _ in range(20):                                # kolejne oferty w ciągu 5 min - bez wizyt
+                with pytest.raises(sess.SessionExpired):
+                    await session.get_json(url)
+            now["t"] += 301
         assert len(visits) == 3
-        with pytest.raises(sess.SessionExpired, match="SNIPER_REFRESH_MAX_PER_HOUR"):
+        now["t"] += 1800                                       # w trakcie godzinnej przerwy - nic
+        with pytest.raises(sess.SessionExpired, match="przerwa"):
             await session.refresh()
-        now["t"] += 3601
+        assert len(visits) == 3
+        now["t"] += 1800                                       # godzina od 3. wizyty - nowa pula
         await session.refresh()
         assert len(visits) == 4
 
     asyncio.run(scenario())
 
 
-def test_env_defaults(monkeypatch):
-    monkeypatch.setenv("SNIPER_REFRESH_MAX_PER_HOUR", "2")
-    monkeypatch.setenv("SNIPER_REFRESH_MIN_GAP", "60")
-    s = sess.VintedSession()
-    assert (s._max_visits_h, s._min_gap_s) == (2, 60.0)
-    monkeypatch.delenv("SNIPER_REFRESH_MAX_PER_HOUR")
-    monkeypatch.delenv("SNIPER_REFRESH_MIN_GAP")
-    s = sess.VintedSession()
-    assert (s._max_visits_h, s._min_gap_s) == (6, 300.0)
+def test_refresh_success_then_working_requests(monkeypatch):
+    session, visits, now = make(monkeypatch, status=200)
+    session.client = httpx.AsyncClient(transport=httpx.MockTransport(
+        lambda r: httpx.Response(200, json={"ok": 1}) if r.headers.get("x-csrf-token") else httpx.Response(401)))
+
+    async def scenario():
+        assert await session.get_json("https://www.vinted.pl/api/v2/items/1/services") == {"ok": 1}
+        assert await session.get_json("https://www.vinted.pl/api/v2/items/2/services") == {"ok": 1}
+        assert len(visits) == 1
+
+    asyncio.run(scenario())

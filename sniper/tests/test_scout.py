@@ -398,6 +398,9 @@ def test_scout_uses_per_page_from_config():
 
 def test_refresh_retries_hung_and_reset_attempts(monkeypatch):
     """Wiszące wejście przeglądarki i zerwane połączenie -> kolejne próby (nowe IP), bez zawieszenia."""
+    # Mechanika ponowień - bez bezpiecznika wizyt (test_refresh_guard.py).
+    monkeypatch.setattr("sniper.session.VISIT_GAP_S", 0.0)
+    monkeypatch.setattr("sniper.session.MAX_VISITS", 1000)
     import sniper.session as sess
 
     attempts = {"n": 0}
@@ -425,6 +428,9 @@ def test_refresh_retries_hung_and_reset_attempts(monkeypatch):
 
 
 def test_refresh_gives_up_after_attempts(monkeypatch):
+    # Mechanika ponowień - bez bezpiecznika wizyt (test_refresh_guard.py).
+    monkeypatch.setattr("sniper.session.VISIT_GAP_S", 0.0)
+    monkeypatch.setattr("sniper.session.MAX_VISITS", 1000)
     import pytest
     import sniper.session as sess
 
