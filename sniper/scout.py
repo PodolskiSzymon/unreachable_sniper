@@ -25,7 +25,7 @@ from .dedup import RecentIds
 from .extractor import build_offer, inactive_reason, item_url, unwrap_sidebar
 from .notifier import EmailNotifier
 from .proxy_relay import PROXY_AUTH_HELP
-from .session import ProxyAuthFailed, RateLimited, SessionExpired, VintedSession
+from .session import ProxyAuthFailed, RateLimited, RefreshThrottled, SessionExpired, VintedSession
 
 log = logging.getLogger("sniper.scout")
 
@@ -480,6 +480,11 @@ class Scout:
                 log.warning("[SCOUT] %s429 Too Many Requests - czekam %.0fs.", self._tag(lane), backoff)
             except ProxyAuthFailed as exc:
                 backoff = self._lane_failed(lane, str(exc), auth=True)
+            except RefreshThrottled as exc:
+                # Bezpiecznik wizyt przeglądarki (session.py) - czekamy, to nie awaria proxy (bez alarmu, 16.12:
+                # wcześniej każda zablokowana próba liczyła się jako porażka → „proxy nie działa” po ~1,5 min).
+                backoff = exc.wait
+                log.info("[SCOUT] %s%s - to proxy czeka %.0f s.", self._tag(lane), exc, backoff)
             except SessionExpired as exc:
                 backoff = self._lane_failed(lane, str(exc))
             except (httpx.TransportError, httpx.HTTPStatusError, ValueError) as exc:
@@ -520,7 +525,7 @@ class Scout:
             lane.alerted = True
             self._alert(f"Sniper: {lane.label} nie działa",
                         ("Proxy odrzuca dane logowania (407) - sprawdź saldo / login i hasło u dostawcy. "
-                         if auth else "Nie udaje się odświeżyć sesji Vinted przez to proxy. ")
+                         if auth else f"Nie udaje się odświeżyć sesji Vinted przez to proxy ({reason[:160]}). ")
                         + f"Kategorie tego proxy nie są skanowane (ponawiam co {backoff:.0f} s).")
         return backoff
 

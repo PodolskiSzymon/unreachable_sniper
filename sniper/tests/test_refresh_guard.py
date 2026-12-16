@@ -62,3 +62,26 @@ def test_refresh_success_then_working_requests(monkeypatch):
         assert len(visits) == 1
 
     asyncio.run(scenario())
+
+
+def test_failed_visit_reports_real_error_then_throttles(monkeypatch):
+    """16.12: seria 6 prób kończy się po 1 nieudanej wizycie z PRAWDZIWYM powodem; kolejne odświeżenia w ciągu 5 min
+    to RefreshThrottled (czekanie, nie awaria proxy - Sniper nie alarmuje)."""
+    async def fails(proxy_url=None, wait_ms=0, **_):
+        raise ConnectionResetError(10054, "reset")
+
+    monkeypatch.setattr(sess, "fetch_fresh_tokens", fails)
+    session = sess.VintedSession(refresh_attempts=6, refresh_retry_delay=0, refresh_timeout=5)
+    now = {"t": 1000.0}
+    session.clock = lambda: now["t"]
+
+    async def scenario():
+        with pytest.raises(sess.SessionExpired, match="po 1 próbach.*reset") as first:
+            await session.refresh()
+        assert not isinstance(first.value, sess.RefreshThrottled)
+        now["t"] += 60
+        with pytest.raises(sess.RefreshThrottled) as second:
+            await session.refresh()
+        assert 239 <= second.value.wait <= 241
+
+    asyncio.run(scenario())
