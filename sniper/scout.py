@@ -102,6 +102,10 @@ class Lane:
         return max(when, self.last_request + self.min_interval, now), extra
 
 
+# Opis zastępczy, gdy szczegóły oferty są niedostępne - AI wie, że nie zna opisu (stan, usterki, zawartość).
+NO_DETAILS_NOTE = ("[Brak opisu: szczegóły oferty niedostępne (403). Ocena tylko z tytułu, ceny, stanu z formularza i zdjęcia - nie zakładaj, że sprzęt jest sprawny i kompletny; ryzyko oznacz we flagach.]")
+
+
 class Scout:
     def __init__(self, cfg: ScoutConfig, session: VintedSession, notifier: EmailNotifier, evaluator=None, buyer=None,
                  sessions=None):
@@ -331,8 +335,22 @@ class Scout:
                     sidebar = exc
 
         if isinstance(sidebar, Exception):
-            log.error("[SCOUT] Brak detali dla %s: %r", item_id, sidebar)
-            self._skip("błąd detali")
+            status = getattr(getattr(sidebar, "response", None), "status_code", None)
+            if status == 404 or not getattr(self.cfg, "eval_without_details", True):
+                log.error("[SCOUT] Brak detali dla %s: %r", item_id, sidebar)
+                self._skip("błąd detali")
+                return
+            if item.get("is_reserved") or item.get("is_closed"):
+                self._skip("status z katalogu")
+                return
+            # 16.12: bez szczegółów (403 / bezpiecznik wizyt) - ocena z danych katalogu zamiast utraty oferty.
+            log.warning("[SCOUT] Brak detali dla %s (%s) - oceniam z danych katalogu, bez opisu.", item_id,
+                        str(sidebar)[:120])
+            self._stats["no_details"] = self._stats.get("no_details", 0) + 1
+            offer = build_offer(item_id, {}, None, catalog_item=item)
+            offer.description = NO_DETAILS_NOTE
+            offer.category = category
+            self.emit(offer)
             return
         if fetch_shipping and isinstance(shipping, Exception):
             # Bez wysyłki koszt byłby zaniżony (z Finlandii bywa > 100 zł) - jeszcze jedna próba (nowe IP).
@@ -555,9 +573,9 @@ class Scout:
             return
         s = self._stats
         skipped = ", ".join(f"{k}: {v}" for k, v in self._skipped.items()) or "0"
-        log.info("[SCOUT] Żyję (%.0fs): %d skanów, %d błędów | nowych %d, złapanych %d, pominiętych: %s | "
-                 "maile od startu: wysłane %s, błędy %d | katalog: %d ofert",
-                 interval, s["polls"], s["errors"], s["new"], s["caught"], skipped,
+        log.info("[SCOUT] Żyję (%.0fs): %d skanów, %d błędów | nowych %d, złapanych %d (bez detali %d), pominiętych: %s"
+                 " | maile od startu: wysłane %s, błędy %d | katalog: %d ofert",
+                 interval, s["polls"], s["errors"], s["new"], s["caught"], s.get("no_details", 0), skipped,
                  self.notifier.summary() if hasattr(self.notifier, "summary") else self.notifier.sent,
                  self.notifier.failed, s["last_size"])
         if self._per_catalog:

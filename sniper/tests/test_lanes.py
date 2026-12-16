@@ -406,3 +406,31 @@ def test_no_shipping_request_by_default():
     from sniper.config import SHIPPING_FALLBACK_PLN
     assert calls == ["sidebar"] and emitted and emitted[0].shipping is None
     assert emitted[0].total_price == 900 + SHIPPING_FALLBACK_PLN
+
+
+def test_sidebar_403_evaluates_from_catalog():
+    """16.12: sidebar 403 (sesja / bezpiecznik wizyt) - oferta idzie do oceny z danych katalogu zamiast przepaść;
+    404 (usunięta) i zarezerwowana z katalogu - pomijane."""
+    def handler(request):
+        if request.url.path.endswith("/2/details/sidebar"):
+            return httpx.Response(404)
+        return httpx.Response(403)
+
+    async def scenario():
+        session = VintedSession()
+        session.client = httpx.AsyncClient(transport=httpx.MockTransport(handler), headers=session.client.headers)
+        session._last_refresh = session.clock()                # świeża sesja → 403 bez kolejnej wizyty
+        scout = Scout(ScoutConfig(category="3661", catalogs="", price_floor=0), session, EmailNotifier(SmtpConfig()))
+        emitted = []
+        scout.emit = emitted.append
+        item = {"id": 1, "title": "iPhone 13 128GB", "price": {"amount": "900", "currency_code": "PLN"},
+                "status": "Bardzo dobry", "photo": {"url": "https://images1.vinted.net/t/a.jpg"}}
+        await scout.inspect(item, None, "phone")
+        await scout.inspect(dict(item, id=3, is_reserved=True), None, "phone")
+        await session.close()
+        return emitted, scout._skipped, scout._stats
+
+    emitted, skipped, stats = asyncio.run(scenario())
+    assert len(emitted) == 1 and emitted[0].title == "iPhone 13 128GB" and emitted[0].price == 900
+    assert "Brak opisu" in emitted[0].description and emitted[0].category == "phone"
+    assert stats.get("no_details") == 1 and skipped.get("status z katalogu") == 1

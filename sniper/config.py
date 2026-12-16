@@ -715,6 +715,9 @@ class ScoutConfig:
     # Pobieranie kosztu wysyłki (shipping_details). Od 16.11 zwraca 404 dla wszystkich ofert - wyłączone (oszczędza
     # proxy i czas); alert podaje graniczny koszt wysyłki. true = znów pytać (po podpięciu nowego API z cURL).
     fetch_shipping: bool = _env_bool("SNIPER_FETCH_SHIPPING", False)
+    # 16.12: sidebar (www.vinted.pl) daje 403, a bezpiecznik wizyt nie pozwala odświeżać sesji bez końca → oferty
+    # przepadały przed AI. true = ocena z danych katalogu (tytuł, cena, stan, marka, zdjęcie; bez opisu).
+    eval_without_details: bool = _env_bool("SNIPER_EVAL_WITHOUT_DETAILS", True)
     price_to: str = _env("SNIPER_PRICE_TO")               # maksymalna cena w PLN (puste = bez filtra)
     # Ofert na jeden skan. svc-catalogue respektuje per_page (test check_per_page.py, 2026-10-02):
     # 96 ofert = ~39 KB transferu na skan, 20 ofert = ~9 KB. 20 to zapas ~1 h przy nowej ofercie co ~3 min.
