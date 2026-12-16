@@ -372,13 +372,14 @@ class VintedSession:
                 if attempt == 0 and fresh:
                     raise SessionExpired(f"{response.status_code} mimo sesji odświeżonej "
                                          f"{self.clock() - self._last_refresh:.0f} s temu - bez kolejnej wizyty "
-                                         f"przeglądarki (ochrona transferu proxy): {url}")
+                                         f"przeglądarki (ochrona transferu proxy): {url} | {_auth_body(response)}")
                 if attempt == 0:
-                    log.warning("[AUTH] %s%s dla %s - wstrzymuję HTTP i odświeżam sesję.", self._tag(), response.status_code,
-                                url)
+                    log.warning("[AUTH] %s%s dla %s - wstrzymuję HTTP i odświeżam sesję. | server=%s | %s",
+                                self._tag() if hasattr(self, "_tag") else "", response.status_code, url,
+                                response.headers.get("server", "?"), _auth_body(response))
                     await self.refresh(seen_generation=generation)
                     continue
-                raise SessionExpired(f"{response.status_code} po odświeżeniu sesji: {url}")
+                raise SessionExpired(f"{response.status_code} po odświeżeniu sesji: {url} | {_auth_body(response)}")
             if response.status_code == 429:
                 raise RateLimited(url)
             if response.is_error:
@@ -406,3 +407,17 @@ def _error_body(response):
         match = re.search(r"<title[^>]*>(.*?)</title>", text, re.I | re.S)
         return f"strona HTML „{html.unescape(match.group(1)).strip()[:80]}”" if match else "strona HTML"
     return text[:300].replace("\n", " ")
+
+
+def _auth_body(response):
+    """Czym jest odpowiedź 401/403 (16.12: sidebar 403 u wszystkich proxy): strona HTML → tytuł + znaczniki
+    Cloudflare / DataDome; JSON → początek. Krótko, do jednej linii logu."""
+    text = response.text or ""
+    head = text.lstrip()[:15].lower()
+    if "html" in (response.headers.get("content-type") or "") or head.startswith(("<!doctype", "<html")):
+        title = re.search(r"<title[^>]*>(.*?)</title>", text, re.I | re.S)
+        marks = [name for name, needle in (("cloudflare", "cf-"), ("datadome", "datadome"), ("captcha", "captcha"))
+                 if needle in text.lower()]
+        return (f"HTML „{(title.group(1).strip() if title else '')[:80]}” {len(text)} B"
+                + (f" [{', '.join(marks)}]" if marks else ""))
+    return f"{len(text)} B: " + text[:200].replace("\n", " ")

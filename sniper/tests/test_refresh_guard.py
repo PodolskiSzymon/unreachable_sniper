@@ -85,3 +85,10 @@ def test_failed_visit_reports_real_error_then_throttles(monkeypatch):
         assert 239 <= second.value.wait <= 241
 
     asyncio.run(scenario())
+
+
+def test_auth_body_describes_block_page():
+    page = httpx.Response(403, headers={"content-type": "text/html"},
+                          text="<html><head><title>Just a moment...</title></head><body>cf-chl captcha</body></html>")
+    assert sess._auth_body(page).startswith("HTML „Just a moment...”") and "cloudflare" in sess._auth_body(page)
+    assert sess._auth_body(httpx.Response(403, json={"code": 106})).endswith('{"code": 106}')
