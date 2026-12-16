@@ -91,4 +91,4 @@ def test_auth_body_describes_block_page():
     page = httpx.Response(403, headers={"content-type": "text/html"},
                           text="<html><head><title>Just a moment...</title></head><body>cf-chl captcha</body></html>")
     assert sess._auth_body(page).startswith("HTML „Just a moment...”") and "cloudflare" in sess._auth_body(page)
-    assert sess._auth_body(httpx.Response(403, json={"code": 106})).endswith('{"code": 106}')
+    assert sess._auth_body(httpx.Response(403, json={"code": 106})).endswith('{"code":106}')
