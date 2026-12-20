@@ -501,11 +501,12 @@ def cap_without_shipping(evaluation, offer, cap=10.0):
     > 100 zł, użytkownik 2026-10-30) - ale gdy Vinted przestał podawać wysyłkę dla wszystkich ofert, nie byłoby
     żadnych alertów. Teraz koszt zawiera szacunek SNIPER_SHIPPING_FALLBACK_PLN (extractor.build_offer), alert idzie
     z ostrzeżeniem (`shipping_assumed`), a limit oceny `cap` (SNIPER_NO_SHIPPING_MAX_SCORE) jest opcjonalny."""
-    from .config import SHIPPING_FALLBACK_PLN
     from .extractor import buyer_fee
     if getattr(offer, "shipping", None) is not None:
         return evaluation
-    assumed = SHIPPING_FALLBACK_PLN if getattr(offer, "total_price", None) is not None else 0
+    total, price0 = getattr(offer, "total_price", None), getattr(offer, "price", None)
+    # Przyjęta wysyłka = total - cena (krajowa albo z zagranicy, extractor.assumed_shipping).
+    assumed = round(total - price0, 2) if total is not None and price0 is not None else 0
     evaluation["shipping_assumed"] = assumed
     # 17.11 (prośba użytkownika): do ilu zł wysyłki oferta jest okazją = max zakup - cena - opłata Vinted.
     price, max_buy = getattr(offer, "price", None), evaluation.get("max_buy_price_pln")

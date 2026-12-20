@@ -10,8 +10,8 @@ from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 
-from .config import (BASE_URL, BUYER_FEE_FIXED, BUYER_FEE_PCT, FX_TO_PLN, SHIPPING_FALLBACK_PLN,
-                     UNKNOWN_SHIPPING_PLN)
+from .config import (BASE_URL, BUYER_FEE_FIXED, BUYER_FEE_PCT, FX_TO_PLN, SHIPPING_FALLBACK_FOREIGN_PLN,
+                     SHIPPING_FALLBACK_PLN, UNKNOWN_SHIPPING_PLN)
 
 
 @dataclass
@@ -207,6 +207,60 @@ def fill_country_from_shipping(seller, shipping):
     return seller
 
 
+def _find_key(data, keys, depth=0):
+    """Pierwsza wartość pod jednym z kluczy `keys` w zagnieżdżonym JSON-ie (dict / list), najwyżej 4 poziomy."""
+    if depth > 4:
+        return None
+    if isinstance(data, dict):
+        for key in keys:
+            if data.get(key) not in (None, "", {}):
+                return data[key]
+        children = data.values()
+    elif isinstance(data, list):
+        children = data
+    else:
+        return None
+    for child in children:
+        if isinstance(child, (dict, list)):
+            found = _find_key(child, keys, depth + 1)
+            if found is not None:
+                return found
+    return None
+
+
+def seller_currency(catalog_item):
+    """Waluta sprzedawcy z pozycji katalogu (20.12: `price.pricing.seller_order_price` w RON / SEK u sprzedawców
+    z Rumunii / Szwecji; cena `price` jest już przeliczona na zł). None = brak danych (nie zgadujemy)."""
+    found = _find_key((catalog_item or {}).get("price"), ("seller_order_price", "seller_original_asking_price"))
+    if isinstance(found, dict):
+        code = found.get("currency_code") or found.get("currency")
+        return str(code).upper() if code else None
+    return None
+
+
+def is_foreign_seller(catalog_item):
+    """True, gdy waluta sprzedawcy jest znana i ≠ PLN (sprzedawca z zagranicy w polskim katalogu)."""
+    code = seller_currency(catalog_item)
+    return code is not None and code != "PLN"
+
+
+def catalog_model(catalog_item):
+    """Model z kafelka katalogu (`item_box.first_line`, np. „DELL Precision 3561”) - przy braku szczegółów jedyne
+    pewne źródło modelu poza tytułem. None, gdy brak albo to sama marka."""
+    box = (catalog_item or {}).get("item_box") or {}
+    line = str(box.get("first_line") or "").strip()
+    brand = str((catalog_item or {}).get("brand_title") or "").strip()
+    if not line or line.lower() == brand.lower():
+        return None
+    return line
+
+
+def catalog_condition(catalog_item):
+    """Stan z katalogu: `status`, a gdy go nie ma - `item_box.second_line` (np. „Bardzo dobry”)."""
+    item = catalog_item or {}
+    return item.get("status") or ((item.get("item_box") or {}).get("second_line") or None)
+
+
 def item_url(item_id, catalog_item=None):
     url = (catalog_item or {}).get("url")
     if url:
@@ -247,10 +301,17 @@ def build_offer(item_id, sidebar, shipping_payload=None, catalog_item=None, user
         total = float(price + Decimal(str(ship)))
     elif price is not None and shipping is None and SHIPPING_FALLBACK_PLN:
         # Wysyłka nieznana (shipping_details nie przyszło) - szacunek, żeby zysk nie był zawyżony; shipping zostaje
-        # None, więc evaluator.cap_without_shipping doda ostrzeżenie do alertu.
-        total = float(price) + SHIPPING_FALLBACK_PLN
+        # None, więc evaluator.cap_without_shipping doda ostrzeżenie do alertu. Sprzedawca z zagranicy - wyższy.
+        total = float(price) + assumed_shipping(catalog_item)
 
     brand = (sidebar.get("brand_dto") or {}).get("title") or catalog_item.get("brand_title")
+    seller = extract_seller(sidebar, catalog_item, user_profile)
+    if shipping is None and seller is not None and not seller.country_code:
+        # Bez wysyłki kraj z waluty sprzedawcy w katalogu (ta sama tabela co waluta wysyłki).
+        found = COUNTRY_OF_SHIPPING_CURRENCY.get(seller_currency(catalog_item) or "")
+        if found:
+            seller.country_code = found[0]
+            seller.country = seller.country or f"{found[1]} (wg waluty sprzedawcy)"
 
     return Offer(
         id=int(item_id),
@@ -260,13 +321,21 @@ def build_offer(item_id, sidebar, shipping_payload=None, catalog_item=None, user
         currency=currency,
         description=get_plugin(sidebar, "description").get("description") or "",
         photo_urls=extract_photo_urls(sidebar, catalog_item),
-        seller=fill_country_from_shipping(extract_seller(sidebar, catalog_item, user_profile), shipping),
+        seller=fill_country_from_shipping(seller, shipping),
         shipping=shipping,
         total_price=total,
         brand=brand,
-        condition=_attribute(sidebar, "status") or catalog_item.get("status"),
+        condition=_attribute(sidebar, "status") or catalog_condition(catalog_item),
         attributes=extract_attributes(sidebar),
     )
+
+
+def assumed_shipping(catalog_item=None):
+    """Szacunek wysyłki, gdy Vinted jej nie podaje: krajowa SNIPER_SHIPPING_FALLBACK_PLN, z zagranicy
+    SNIPER_SHIPPING_FALLBACK_FOREIGN_PLN (nigdy mniej niż krajowa)."""
+    if is_foreign_seller(catalog_item):
+        return max(SHIPPING_FALLBACK_FOREIGN_PLN, SHIPPING_FALLBACK_PLN)
+    return SHIPPING_FALLBACK_PLN
 
 
 def buyer_fee(price):

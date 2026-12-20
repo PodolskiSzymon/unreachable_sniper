@@ -77,3 +77,32 @@ def test_missing_shipping_still_alerts_with_estimate():
     assert ev["shipping_max"] == round(60 - fee)
     message = build_deal_message(offer.to_dict(), ev, "t")["message"]
     assert f"Okazja, jeśli wysyłka ≤ {round(60 - fee)} zł" in message
+
+
+def test_foreign_seller_higher_shipping_and_model_from_catalog():
+    """20.12: sidebar 403 - z katalogu model (item_box.first_line), stan (second_line) i waluta sprzedawcy
+    (price.pricing.seller_order_price); sprzedawca z zagranicy = wyższy szacunek wysyłki i kraj z waluty."""
+    from sniper.config import SHIPPING_FALLBACK_FOREIGN_PLN, SHIPPING_FALLBACK_PLN
+    from sniper.extractor import build_offer, catalog_model, is_foreign_seller, seller_currency
+    from sniper.scout import no_details_description
+    item = {"id": 5, "title": "Laptop Dell", "brand_title": "Dell",
+            "price": {"amount": "1700.0", "currency_code": "PLN",
+                      "pricing": {"seller_order_price": {"amount": "2200.0", "currency_code": "RON"}}},
+            "item_box": {"first_line": "DELL Precision 3561", "second_line": "Bardzo dobry"}}
+    assert seller_currency(item) == "RON" and is_foreign_seller(item) and catalog_model(item) == "DELL Precision 3561"
+    offer = build_offer(5, {}, None, catalog_item=item)
+    assert offer.price == 1700 and offer.total_price == 1700 + max(SHIPPING_FALLBACK_FOREIGN_PLN, SHIPPING_FALLBACK_PLN)
+    assert offer.seller.country_code == "RO" and offer.condition == "Bardzo dobry"
+    ev = cap_without_shipping({"score": 9.0, "is_deal": True}, offer)
+    assert ev["shipping_assumed"] == offer.total_price - offer.price
+    text = no_details_description(item)
+    assert "Brak opisu" in text and "Model wg Vinted: DELL Precision 3561" in text and "waluta RON" in text
+    # Sprzedawca z Polski i brak danych o walucie - krajowy szacunek, bez zgadywania kraju.
+    pl = dict(item, price={"amount": "1700.0", "currency_code": "PLN",
+                           "pricing": {"seller_order_price": {"amount": "1700.0", "currency_code": "PLN"}}})
+    assert build_offer(5, {}, None, catalog_item=pl).total_price == 1700 + SHIPPING_FALLBACK_PLN
+    bare = {"id": 6, "title": "Dell", "brand_title": "Dell", "price": {"amount": "100", "currency_code": "PLN"},
+            "item_box": {"first_line": "Dell"}}
+    offer = build_offer(6, {}, None, catalog_item=bare)
+    assert offer.total_price == 100 + SHIPPING_FALLBACK_PLN and offer.seller.country_code is None
+    assert catalog_model(bare) is None and "Model wg" not in no_details_description(bare)

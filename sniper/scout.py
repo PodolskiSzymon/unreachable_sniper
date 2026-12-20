@@ -22,7 +22,8 @@ from .categories import (AI_ENABLED_NAMES, CatalogSource, CatalogSpec, apply_flo
 from .config import (CATALOG_ONLY_HEADERS, CATALOG_URL, MAIN_PROXY, SHIPPING_URL, SIDEBAR_URL, ScoutConfig,
                      get_catalog_params, proxy_poll_interval)
 from .dedup import RecentIds
-from .extractor import build_offer, inactive_reason, item_url, unwrap_sidebar
+from .extractor import (build_offer, catalog_condition, catalog_model, inactive_reason, item_url, seller_currency,
+                        unwrap_sidebar)
 from .notifier import EmailNotifier
 from .proxy_relay import PROXY_AUTH_HELP
 from .session import ProxyAuthFailed, RateLimited, RefreshThrottled, SessionExpired, VintedSession
@@ -104,6 +105,23 @@ class Lane:
 
 # Opis zastępczy, gdy szczegóły oferty są niedostępne - AI wie, że nie zna opisu (stan, usterki, zawartość).
 NO_DETAILS_NOTE = ("[Brak opisu: szczegóły oferty niedostępne (403). Ocena tylko z tytułu, ceny, stanu z formularza i zdjęcia - nie zakładaj, że sprzęt jest sprawny i kompletny; ryzyko oznacz we flagach.]")
+
+
+
+def no_details_description(item):
+    """Opis zastępczy bez szczegółów: notka + model i stan z kafelka katalogu (item_box) - specyfikacja
+    (specs.laptop_spec, comparables) czyta tytuł + opis, więc model z katalogu pomaga trafić w wiersz tabeli."""
+    lines = [NO_DETAILS_NOTE]
+    model = catalog_model(item)
+    if model:
+        lines.append(f"Model wg Vinted: {model}")
+    condition = catalog_condition(item)
+    if condition:
+        lines.append(f"Stan wg Vinted: {condition}")
+    currency = seller_currency(item)
+    if currency and currency != "PLN":
+        lines.append(f"Sprzedawca z zagranicy (waluta {currency}) - wysyłka międzynarodowa, droższa i dłuższa.")
+    return "\n".join(lines)
 
 
 class Scout:
@@ -348,7 +366,7 @@ class Scout:
                         str(sidebar)[:120])
             self._stats["no_details"] = self._stats.get("no_details", 0) + 1
             offer = build_offer(item_id, {}, None, catalog_item=item)
-            offer.description = NO_DETAILS_NOTE
+            offer.description = no_details_description(item)
             offer.category = category
             self.emit(offer)
             return

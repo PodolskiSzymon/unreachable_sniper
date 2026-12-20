@@ -176,6 +176,9 @@ UNKNOWN_SHIPPING_PLN = 20.0
 # koszt zakupu = cena + opłata Vinted + tyle zł (najtańsza typowa wysyłka, InPost / Vinted Go), a alert podaje,
 # do ilu zł wysyłki to jest okazja („Okazja, jeśli wysyłka ≤ X zł”). 0 = koszt bez wysyłki.
 SHIPPING_FALLBACK_PLN = _env_float("SNIPER_SHIPPING_FALLBACK_PLN", 15.0)
+# 20.12: sprzedawca z zagranicy (waluta sprzedawcy w katalogu ≠ PLN, np. RON / SEK) - wysyłka międzynarodowa jest
+# droższa niż krajowa, więc szacunek wyższy (gdy Vinted nie podaje kosztu wysyłki).
+SHIPPING_FALLBACK_FOREIGN_PLN = _env_float("SNIPER_SHIPPING_FALLBACK_FOREIGN_PLN", 40.0)
 # 2026-11-17 (pomysł użytkownika: „bierzemy ok. 5-10% najniższych cen jako wartość rynkową”): telefony, tablety,
 # konsole - szacunek sprzedaży = cena, poniżej której jest tylko tyle ofert aktywnych tego modelu (dolne 10%). Na
 # kopii 07.11: 70% potwierdzonych sprzedaży ≤ 7 dni było po tej cenie albo drożej (dawny szacunek: 33%).
