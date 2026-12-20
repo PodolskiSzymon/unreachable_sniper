@@ -12,6 +12,7 @@ import json
 import logging
 import random
 import time
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -19,11 +20,11 @@ import httpx
 
 from .categories import (AI_ENABLED_NAMES, CatalogSource, CatalogSpec, apply_floor, apply_weights, category_for,
                          parse_weights, schedule, wanted_specs)
-from .config import (CATALOG_ONLY_HEADERS, CATALOG_URL, MAIN_PROXY, SHIPPING_URL, SIDEBAR_URL, ScoutConfig,
+from .config import (BASE_URL, CATALOG_ONLY_HEADERS, CATALOG_URL, MAIN_PROXY, SHIPPING_URL, SIDEBAR_URL, ScoutConfig,
                      get_catalog_params, proxy_poll_interval)
 from .dedup import RecentIds
-from .extractor import (build_offer, catalog_condition, catalog_model, inactive_reason, item_url, seller_currency,
-                        unwrap_sidebar)
+from .extractor import (build_offer, catalog_condition, catalog_model, inactive_reason, item_url, parse_item_head,
+                        parse_item_page, seller_currency, unwrap_sidebar)
 from .notifier import EmailNotifier
 from .proxy_relay import PROXY_AUTH_HELP
 from .session import ProxyAuthFailed, RateLimited, RefreshThrottled, SessionExpired, VintedSession
@@ -106,6 +107,13 @@ class Lane:
 # Opis zastępczy, gdy szczegóły oferty są niedostępne - AI wie, że nie zna opisu (stan, usterki, zawartość).
 NO_DETAILS_NOTE = ("[Brak opisu: szczegóły oferty niedostępne (403). Ocena tylko z tytułu, ceny, stanu z formularza i zdjęcia - nie zakładaj, że sprzęt jest sprawny i kompletny; ryzyko oznacz we flagach.]")
 
+
+
+def _page_note(page):
+    """Krótko, czym była strona bez danych oferty (tytuł strony / rozmiar) - do logu."""
+    match = re.search(r"<title[^>]*>(.*?)</title>", page or "", re.I | re.S)
+    title = match.group(1).strip()[:60] if match else "bez tytułu"
+    return f"„{title}”, {len(page or '') // 1024} KB"
 
 
 def no_details_description(item):
@@ -337,8 +345,27 @@ class Scout:
         session = self.lane_for(spec).session         # szczegóły przez to samo proxy (i ciastka) co katalog
 
         fetch_shipping = getattr(self.cfg, "fetch_shipping", False)
+        source = getattr(self.cfg, "details_source", "sidebar")
         async with self._detail_slots:
-            if fetch_shipping:
+            if source in ("head", "page"):
+                # 20.12: details/sidebar = 403 (code 106) - szczegóły ze strony HTML oferty: "head" = tylko nagłówek
+                # (tytuł + pełny opis, ~6 KB), "page" = cała strona (te same pluginy co sidebar, ~360 KB).
+                fetch_shipping, shipping = False, None
+                try:
+                    head = source == "head"
+                    page = await session.get_page(item_url(item_id, item), referer=BASE_URL + "/",
+                                                  stop_at=b"</head>" if head else None)
+                    if head:
+                        sidebar = parse_item_head(page)
+                    else:
+                        sidebar = await asyncio.to_thread(parse_item_page, page, item_id)
+                    if sidebar is None:
+                        sidebar = ValueError("strona oferty bez danych oferty (" + _page_note(page) + ")")
+                    else:
+                        self._stats["page_details"] = self._stats.get("page_details", 0) + 1
+                except Exception as exc:
+                    sidebar = exc
+            elif fetch_shipping:
                 sidebar, shipping = await asyncio.gather(
                     session.get_json(SIDEBAR_URL.format(item_id=item_id), referer=referer),
                     session.get_json(SHIPPING_URL.format(item_id=item_id), referer=referer),
@@ -591,9 +618,9 @@ class Scout:
             return
         s = self._stats
         skipped = ", ".join(f"{k}: {v}" for k, v in self._skipped.items()) or "0"
-        log.info("[SCOUT] Żyję (%.0fs): %d skanów, %d błędów | nowych %d, złapanych %d (bez detali %d), pominiętych: %s"
+        log.info("[SCOUT] Żyję (%.0fs): %d skanów, %d błędów | nowych %d, złapanych %d (ze strony oferty %d, bez detali %d), pominiętych: %s"
                  " | maile od startu: wysłane %s, błędy %d | katalog: %d ofert",
-                 interval, s["polls"], s["errors"], s["new"], s["caught"], s.get("no_details", 0), skipped,
+                 interval, s["polls"], s["errors"], s["new"], s["caught"], s.get("page_details", 0), s.get("no_details", 0), skipped,
                  self.notifier.summary() if hasattr(self.notifier, "summary") else self.notifier.sent,
                  self.notifier.failed, s["last_size"])
         if self._per_catalog:

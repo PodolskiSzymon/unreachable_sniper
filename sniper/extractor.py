@@ -6,6 +6,9 @@ Struktury zgodne z api.docx:
 """
 from __future__ import annotations
 
+import html
+import json
+import re
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
@@ -98,6 +101,128 @@ def get_plugin(sidebar, name):
 def unwrap_sidebar(payload):
     """Niektóre odpowiedzi opakowują dane w klucz 'item'."""
     return payload.get("item", payload) if isinstance(payload, dict) else {}
+
+
+# --- 20.12: strona oferty zamiast details/sidebar --------------------------------------------------------------------
+# details/sidebar daje 403 (code 106 „access_denied”) od ~11.12, także w zalogowanej przeglądarce. Strona oferty
+# www.vinted.pl/items/{id}-{slug} (Next.js) niesie te same pluginy co dawny sidebar (summary, attributes, description,
+# user_info_header, make_offer…) w danych `self.__next_f.push([1,"…"])` + obiekt oferty z "type":"sidebar".
+# Wzorzec: strona aktywnej oferty od użytkownika 20.12 (1,7 MB, ~360 KB gzip).
+_FLIGHT_RE = re.compile(r'self\.__next_f\.push\(\[1,"((?:[^"\\]|\\.)*)"\]\)', re.S)
+_PLUGIN_RE = re.compile(r'"name":"(\w+)","section":"(sidebar|content|sticky)","type":"\w+"')
+_LD_JSON_RE = re.compile(r'<script type="application/ld\+json">(.*?)</script>', re.S)
+_DECODER = json.JSONDecoder()
+
+
+def _flight(page):
+    """Sklejone dane Next.js (napisy z self.__next_f.push([1, "..."])) albo ""."""
+    parts = []
+    for match in _FLIGHT_RE.finditer(page):
+        try:
+            parts.append(json.loads('"' + match.group(1) + '"'))
+        except ValueError:
+            continue
+    return "".join(parts)
+
+
+def _object_around(text, pos, opener, limit=200_000):
+    """Najbliższy obiekt JSON zaczynający się od `opener` przed `pos`, który obejmuje `pos`."""
+    start = text.rfind(opener, max(0, pos - limit), pos)
+    while start != -1:
+        try:
+            obj, end = _DECODER.raw_decode(text, start)
+            if end > pos:
+                return obj
+        except ValueError:
+            pass
+        start = text.rfind(opener, max(0, pos - limit), start)
+    return None
+
+
+def _concrete(value):
+    """Odwołania Next.js („$160:props:value:photos”) to nie dane - traktujemy jak brak."""
+    return None if isinstance(value, str) and value.startswith("$") else value
+
+
+_TITLE_RE = re.compile(r"<title[^>]*>(.*?)</title>", re.S)
+_META_DESC_RE = re.compile(r'<meta name="description" content="(.*?)"\s*/?>', re.S)
+
+
+def parse_item_head(page):
+    """Nagłówek strony oferty (do </head>) → {title, plugins: [description]} w formacie sidebar - reszta (cena,
+    zdjęcia, stan, marka, waluta sprzedawcy) z pozycji katalogu w build_offer. meta description = „<tytuł> - <opis>”
+    (20.12: pełny opis, 962 znaki jak w pluginie; ten sam sposób w analyzer/html_details.parse_head od 24.10).
+    None = to nie strona oferty (np. Cloudflare „Just a moment...”)."""
+    title_m, desc_m = _TITLE_RE.search(page or ""), _META_DESC_RE.search(page or "")
+    if not title_m or not desc_m:
+        return None
+    title = re.sub(r"\s*\|\s*Vinted\s*$", "", html.unescape(title_m.group(1)).strip())
+    desc = html.unescape(desc_m.group(1)).strip()
+    if desc.startswith(title + " - "):
+        desc = desc[len(title) + 3:]
+    elif desc == title:
+        desc = ""
+    desc = desc.replace("\u200b", "").strip()
+    return {"title": title, "plugins": [{"name": "description", "section": "sidebar", "data": {"description": desc}}]}
+
+
+def parse_item_page(page, item_id=None):
+    """HTML strony oferty → słownik w formacie dawnego details/sidebar (title, price, photos, plugins, is_reserved,
+    is_closed…), gotowy dla build_offer / inactive_reason. None = na stronie nie ma danych oferty (np. Cloudflare)."""
+    flight = _flight(page or "")
+    if not flight:
+        return None
+    plugins, seen = [], set()
+    for match in _PLUGIN_RE.finditer(flight):
+        name, section = match.group(1), match.group(2)
+        if section != "sidebar" and name not in ("item_status", "gallery"):
+            continue
+        obj = _object_around(flight, match.start(), '{"data":')
+        if not isinstance(obj, dict) or not isinstance(obj.get("data"), dict) or name in seen:
+            continue
+        seen.add(name)
+        plugins.append(obj)
+    item = None
+    for match in re.finditer(r'"type":"sidebar"\}', flight):
+        obj = _object_around(flight, match.start(), '{"brand_dto"') or _object_around(flight, match.start(), "{")
+        if isinstance(obj, dict) and obj.get("type") == "sidebar" and "title" in obj:
+            if item_id is None or str(obj.get("id")) == str(item_id):
+                item = obj
+                break
+    if item is None and not plugins:
+        return None
+    sidebar = {k: v for k, v in (item or {}).items() if _concrete(v) is not None}
+    sidebar["plugins"] = plugins
+    data = {p.get("name"): p.get("data") or {} for p in plugins}
+    offer_data = data.get("make_offer") or {}
+    gallery = data.get("gallery") or {}
+    sidebar.setdefault("title", offer_data.get("title"))
+    sidebar.setdefault("price", offer_data.get("price"))
+    photos = _concrete(offer_data.get("photos")) or _concrete(gallery.get("photos"))
+    if not sidebar.get("photos") and isinstance(photos, list):
+        sidebar["photos"] = photos
+    for key in ("is_closed", "is_reserved", "is_hidden"):
+        for source in (gallery, data.get("ask_seller") or {}):
+            if isinstance(source.get(key), bool) and key not in sidebar:
+                sidebar[key] = source[key]
+    if "is_closed" not in sidebar:
+        # gallery bywa odwołaniem - is_closed z obiektu galerii w danych strony
+        found = re.search(r'"is_closed":(true|false),"item_id":"%s"' % re.escape(str(item_id or sidebar.get("id") or "")),
+                          flight) if (item_id or sidebar.get("id")) else None
+        if found:
+            sidebar["is_closed"] = found.group(1) == "true"
+    if not get_plugin(sidebar, "description").get("description"):
+        # Zapas: opis z JSON-LD (schema.org Product) w HTML.
+        for match in _LD_JSON_RE.finditer(page):
+            try:
+                ld = json.loads(match.group(1))
+            except ValueError:
+                continue
+            if isinstance(ld, dict) and ld.get("description"):
+                sidebar["plugins"].append({"name": "description", "section": "sidebar",
+                                           "data": {"description": ld["description"]}})
+                break
+    return sidebar if sidebar.get("title") else None
 
 
 def closing_action(sidebar):

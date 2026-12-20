@@ -721,6 +721,11 @@ class ScoutConfig:
     # 16.12: sidebar (www.vinted.pl) daje 403, a bezpiecznik wizyt nie pozwala odświeżać sesji bez końca → oferty
     # przepadały przed AI. true = ocena z danych katalogu (tytuł, cena, stan, marka, zdjęcie; bez opisu).
     eval_without_details: bool = _env_bool("SNIPER_EVAL_WITHOUT_DETAILS", True)
+    # 20.12: skąd szczegóły oferty (details/sidebar daje 403 code 106 od ~11.12):
+    #   "head"    = nagłówek strony oferty (tytuł + pełny opis; ~6 KB transferu) + reszta z katalogu - domyślnie,
+    #   "page"    = cała strona (opis, ocena sprzedawcy, wszystkie zdjęcia, rezerwacja; ~360 KB na ofertę),
+    #   "sidebar" = dawne API (gdyby Vinted je przywrócił).
+    details_source: str = _env("SNIPER_DETAILS_SOURCE", "head").strip().lower()
     price_to: str = _env("SNIPER_PRICE_TO")               # maksymalna cena w PLN (puste = bez filtra)
     # Ofert na jeden skan. svc-catalogue respektuje per_page (test check_per_page.py, 2026-10-02):
     # 96 ofert = ~39 KB transferu na skan, 20 ofert = ~9 KB. 20 to zapas ~1 h przy nowej ofercie co ~3 min.

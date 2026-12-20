@@ -83,7 +83,7 @@ def test_routes_split_catalogs_between_proxies_and_details_follow():
     async def scenario():
         main, di = _session(handler_for("glowne")), _session(handler_for("di"))
         cfg = ScoutConfig(category="3580", catalogs="3580:300-6000, 3661:300-3600, 3025:300-4400", price_floor=0,
-                          fetch_shipping=True,
+                          fetch_shipping=True, details_source="sidebar",
                           proxy_routes={"phone": "di", "console": "di"}, log_dir="")
         scout = Scout(cfg, main, EmailNotifier(SmtpConfig()), sessions={"di": di})
         emitted = []
@@ -395,7 +395,7 @@ def test_no_shipping_request_by_default():
     async def scenario():
         session = VintedSession()
         session.client = httpx.AsyncClient(transport=httpx.MockTransport(handler), headers=session.client.headers)
-        scout = Scout(ScoutConfig(category="3661", catalogs="", price_floor=0), session, EmailNotifier(SmtpConfig()))
+        scout = Scout(ScoutConfig(category="3661", catalogs="", price_floor=0, details_source="sidebar"), session, EmailNotifier(SmtpConfig()))
         emitted = []
         scout.emit = emitted.append
         await scout.inspect({"id": 1, "title": "iPhone 13"}, None, "phone")
@@ -420,7 +420,7 @@ def test_sidebar_403_evaluates_from_catalog():
         session = VintedSession()
         session.client = httpx.AsyncClient(transport=httpx.MockTransport(handler), headers=session.client.headers)
         session._last_refresh = session.clock()                # świeża sesja → 403 bez kolejnej wizyty
-        scout = Scout(ScoutConfig(category="3661", catalogs="", price_floor=0), session, EmailNotifier(SmtpConfig()))
+        scout = Scout(ScoutConfig(category="3661", catalogs="", price_floor=0, details_source="sidebar"), session, EmailNotifier(SmtpConfig()))
         emitted = []
         scout.emit = emitted.append
         item = {"id": 1, "title": "iPhone 13 128GB", "price": {"amount": "900", "currency_code": "PLN"},

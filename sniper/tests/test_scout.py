@@ -128,7 +128,7 @@ def test_scout_end_to_end(monkeypatch):
         return httpx.Response(404)
 
     async def scenario():
-        cfg = ScoutConfig(smtp=SmtpConfig(username="", password=""), price_floor=0)   # oferta z atrapy < 300 zł
+        cfg = ScoutConfig(smtp=SmtpConfig(username="", password=""), price_floor=0, details_source="sidebar")   # oferta z atrapy < 300 zł
         session = VintedSession()
         session.client = httpx.AsyncClient(transport=httpx.MockTransport(handler), headers=session.client.headers)
         scout = Scout(cfg, session, EmailNotifier(cfg.smtp))

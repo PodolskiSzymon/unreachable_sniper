@@ -32,6 +32,20 @@ VISIT_GAP_S = 300.0     # co najmniej 5 min między wizytami
 PAUSE_S = 3600.0        # po 3 wizytach godzina przerwy
 
 
+
+# Nawigacja do strony oferty (dokument HTML, nie XHR) - jak kliknięcie oferty w przeglądarce.
+PAGE_HEADERS = {
+    "accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
+    "sec-fetch-dest": "document",
+    "sec-fetch-mode": "navigate",
+    "sec-fetch-site": "same-origin",
+    "sec-fetch-user": "?1",
+    "upgrade-insecure-requests": "1",
+    "priority": "u=0, i",
+}
+# Nagłówki XHR z domyślnych klienta, których przeglądarka nie wysyła przy wejściu na stronę (jak analyzer/html_details).
+PAGE_DROP_HEADERS = ("x-next-app", "platform", "locale", "origin", "x-csrf-token", "x-anon-id")
+
 class SessionExpired(Exception):
     """Vinted odrzucił żądanie (401/403) nawet po odświeżeniu sesji."""
 
@@ -356,6 +370,57 @@ class VintedSession:
 
     async def get_json(self, url, params=None, referer=None, extra_headers=None):
         """GET z automatycznym odświeżeniem sesji przy 401/403 (jedna ponowna próba)."""
+        return (await self._get(url, params, referer, extra_headers)).json()
+
+    async def get_page(self, url, referer=None, stop_at=None, max_bytes=3_000_000):
+        """20.12: strona HTML oferty (zamiast details/sidebar, który daje 403) - zapytanie jak wejście
+        w przeglądarce (dokument, bez nagłówków XHR), te same zasady odświeżania sesji co get_json.
+        `stop_at` (np. b"</head>"): czyta strumieniowo i zrywa połączenie zaraz za znacznikiem - opis jest w nagłówku
+        strony (~21 KB z 1,7 MB, ~6 KB transferu zamiast ~360 KB). Zwraca tekst HTML (do znacznika)."""
+        for attempt in range(2):
+            await self._ready.wait()
+            generation = self._generation
+            request = self.client.build_request("GET", url, headers=PAGE_HEADERS)
+            for name in PAGE_DROP_HEADERS:
+                request.headers.pop(name, None)
+            if referer:
+                request.headers["referer"] = referer
+            response = await self.client.send(request, stream=True, follow_redirects=True)
+            buf = bytearray()
+            try:
+                if response.status_code not in AUTH_ERRORS and response.status_code != 429:
+                    async for chunk in response.aiter_bytes():
+                        buf += chunk
+                        if stop_at:
+                            end = buf.find(stop_at)
+                            if end >= 0:
+                                del buf[end + len(stop_at):]
+                                break
+                        if len(buf) > max_bytes:
+                            break
+            finally:
+                await response.aclose()
+                self.traffic.add_http("details", response)
+            if response.status_code in AUTH_ERRORS:
+                if attempt == 0 and generation != self._generation:
+                    continue
+                fresh = self._last_refresh is not None and self.clock() - self._last_refresh < VISIT_GAP_S
+                if attempt == 0 and not fresh:
+                    log.warning("[AUTH] %s%s dla %s - wstrzymuję HTTP i odświeżam sesję.", self._tag(),
+                                response.status_code, url)
+                    await self.refresh(seen_generation=generation)
+                    continue
+                raise SessionExpired(f"{response.status_code} dla strony oferty: {url}")
+            if response.status_code == 429:
+                raise RateLimited(url)
+            if response.is_error:
+                log.warning("[HTTP] %s %s%s%s", response.status_code, response.url.host, response.url.path,
+                            _redirect_note(response))
+                raise httpx.HTTPStatusError(f"{response.status_code} dla {url}", request=response.request,
+                                            response=response)
+            return buf.decode("utf-8", errors="replace")
+
+    async def _get(self, url, params=None, referer=None, extra_headers=None):
         headers = dict(extra_headers or {})
         if referer:
             headers["referer"] = referer
@@ -387,7 +452,7 @@ class VintedSession:
                             response.url.path, _redirect_note(response), response.headers.get("server", "?"),
                             _error_body(response))
             response.raise_for_status()
-            return response.json()
+            return response
 
 
 def _redirect_note(response):
