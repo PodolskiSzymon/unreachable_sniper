@@ -135,6 +135,9 @@ async def main():
     cfg = ScoutConfig()
     setup_logging(cfg.log_dir)
     logging.getLogger("sniper").info("Logi zapisuję do: %s", Path(cfg.log_dir).resolve())
+    if cfg.log_dir:
+        from . import session as session_module
+        session_module.DUMP_DIR = Path(cfg.log_dir)      # treść odpowiedzi 403 → logs/ostatni_403.html (kopia na Dysk)
     require_proxy_url()  # bez proxy Zwiadowca w ogóle nie startuje (SNIPER_REQUIRE_PROXY)
     log_proxy(MAIN_PROXY, cfg.proxy_url)
     session = build_session(cfg, cfg.proxy_url)

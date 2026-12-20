@@ -92,3 +92,20 @@ def test_auth_body_describes_block_page():
                           text="<html><head><title>Just a moment...</title></head><body>cf-chl captcha</body></html>")
     assert sess._auth_body(page).startswith("HTML „Just a moment...”") and "cloudflare" in sess._auth_body(page)
     assert sess._auth_body(httpx.Response(403, json={"code": 106})).endswith('{"code":106}')
+
+
+def test_auth_body_dumped_to_file(tmp_path, monkeypatch):
+    """20.12: treść 403 („HTML Vinted” bez znaczników) zapisana do logs/ostatni_403.html - raz na DUMP_EVERY_S."""
+    import httpx
+    import sniper.session as sess
+    monkeypatch.setattr(sess, "DUMP_DIR", tmp_path)
+    monkeypatch.setattr(sess, "_last_dump", [0.0])
+    request = httpx.Request("GET", "https://api.vinted.pl/svc-catalogue/items")
+    page = "<!DOCTYPE html><html><head><title>Vinted</title></head><body>blokada</body></html>"
+    response = httpx.Response(403, text=page, request=request, headers={"server": "cloudflare", "cf-ray": "abc"})
+    assert sess._auth_body(response).startswith("HTML „Vinted”")
+    saved = (tmp_path / sess.DUMP_NAME).read_text(encoding="utf-8")
+    assert "blokada" in saved and "cf-ray=abc" in saved and "svc-catalogue/items" in saved
+    second = httpx.Response(403, text="<html><title>Inna</title></html>", request=request)
+    sess._auth_body(second)                                     # w ciągu 10 min - bez nadpisania
+    assert "blokada" in (tmp_path / sess.DUMP_NAME).read_text(encoding="utf-8")

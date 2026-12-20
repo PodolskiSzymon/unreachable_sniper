@@ -25,6 +25,7 @@ MIRROR_FILES = (
     "session_events.csv",  # dziennik sesji konta
     "traffic.csv",         # transfer przez proxy
     "bought.jsonl",        # rejestr zakupów
+    "ostatni_403.html",    # treść ostatniej odpowiedzi 403 (diagnoza blokady, 20.12)
 )
 
 

@@ -474,10 +474,34 @@ def _error_body(response):
     return text[:300].replace("\n", " ")
 
 
+# 20.12: katalog daje 403 „HTML Vinted ~20 KB” bez znaczników Cloudflare / DataDome - pełna treść do pliku
+# (logs/ostatni_403.html, nadpisywany najwyżej co DUMP_EVERY_S; mirror kopiuje go na Dysk), żeby było wiadomo, co to.
+DUMP_DIR = None
+DUMP_NAME = "ostatni_403.html"
+DUMP_EVERY_S = 600
+_last_dump = [0.0]
+
+
+def _dump_auth_body(response, text):
+    if DUMP_DIR is None or time.monotonic() - _last_dump[0] < DUMP_EVERY_S and _last_dump[0]:
+        return
+    _last_dump[0] = time.monotonic()
+    try:
+        head = (f"<!-- {time.strftime('%Y-%m-%d %H:%M:%S')} | {response.status_code} | {response.request.method} "
+                f"{response.url.host}{response.url.path} | server={response.headers.get('server', '?')} | "
+                f"cf-ray={response.headers.get('cf-ray', '-')} | content-type={response.headers.get('content-type', '?')} "
+                f"-->\n")
+        Path(DUMP_DIR).mkdir(parents=True, exist_ok=True)
+        (Path(DUMP_DIR) / DUMP_NAME).write_text(head + text, encoding="utf-8", errors="replace")
+    except Exception as exc:                                   # diagnostyka nie może zatrzymać Snipera
+        log.debug("[AUTH] Nie zapisałem treści 403: %r", exc)
+
+
 def _auth_body(response):
     """Czym jest odpowiedź 401/403 (16.12: sidebar 403 u wszystkich proxy): strona HTML → tytuł + znaczniki
     Cloudflare / DataDome; JSON → początek. Krótko, do jednej linii logu."""
     text = response.text or ""
+    _dump_auth_body(response, text)
     head = text.lstrip()[:15].lower()
     if "html" in (response.headers.get("content-type") or "") or head.startswith(("<!doctype", "<html")):
         title = re.search(r"<title[^>]*>(.*?)</title>", text, re.I | re.S)
